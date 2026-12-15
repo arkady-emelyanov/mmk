@@ -46,7 +46,7 @@ pub enum Msg {
     SearchStatus(Option<search::Status>),
     /// Tray menu: toggle the search window.
     SearchToggle,
-    /// The tray registered with the panel (possibly after retries); push the current state.
+    /// The tray service is running; push the current state.
     TrayReady,
     Quit,
 }

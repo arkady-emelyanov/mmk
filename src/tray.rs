@@ -28,25 +28,12 @@ pub struct Tray {
 
 pub type Handle = ksni::blocking::Handle<Tray>;
 
-/// The tray, once it has registered with the panel.
+/// The tray, once its D-Bus service runs (the panel may not show it yet).
 pub type Slot = Arc<Mutex<Option<Handle>>>;
 
-/// Total time to keep retrying when the panel's tray isn't up yet (at login it can start
-/// after us).
-const RETRY_FOR: Duration = Duration::from_secs(10);
-
-/// Waits between attempts: 250 ms, doubling, until `RETRY_FOR` has been spent waiting.
-fn backoff() -> impl Iterator<Item = Duration> {
-    let mut left = RETRY_FOR;
-    std::iter::successors(Some(Duration::from_millis(250)), |d| Some(*d * 2)).map_while(move |d| {
-        let d = d.min(left);
-        left -= d;
-        (!d.is_zero()).then_some(d)
-    })
-}
-
-/// Registers the tray in the background, retrying with backoff; the slot fills on success
-/// and `Msg::TrayReady` follows so the caller can push the current state.
+/// Starts the tray in the background; the slot fills once it runs and `Msg::TrayReady`
+/// follows so the caller can push the current state. At login the panel's tray can start
+/// after us: ksni then waits for it, however long that takes, and registers when it appears.
 pub fn spawn(tx: Sender<Msg>, config_path: PathBuf, remapping: bool) -> Slot {
     let slot = Slot::default();
     let s = slot.clone();
@@ -58,31 +45,25 @@ pub fn spawn(tx: Sender<Msg>, config_path: PathBuf, remapping: bool) -> Slot {
                 false
             }
         };
-        let mut waits = backoff();
-        let h = loop {
-            let t = Tray {
-                enabled: true,
-                profile: "global".into(),
-                app: String::new(),
-                keyboards: Vec::new(),
-                error: None,
-                search: None,
-                remapping,
-                config_path: config_path.clone(),
-                // Panels notice new icon files only after their next periodic rescan; until then
-                // show the pixmap, then switch to the named icon so the panel looks it up again.
-                named_icon: !fresh,
-                tx: tx.clone(),
-            };
-            match t.spawn() {
-                Ok(h) => break h,
-                Err(e) => match waits.next() {
-                    Some(d) => std::thread::sleep(d),
-                    None => {
-                        eprintln!("mmk: no tray: {e}");
-                        return;
-                    }
-                },
+        let t = Tray {
+            enabled: true,
+            profile: "global".into(),
+            app: String::new(),
+            keyboards: Vec::new(),
+            error: None,
+            search: None,
+            remapping,
+            config_path,
+            // Panels notice new icon files only after their next periodic rescan; until then
+            // show the pixmap, then switch to the named icon so the panel looks it up again.
+            named_icon: !fresh,
+            tx: tx.clone(),
+        };
+        let h = match t.assume_sni_available(true).spawn() {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("mmk: no tray: {e}");
+                return;
             }
         };
         *s.lock().unwrap() = Some(h.clone());
@@ -414,16 +395,6 @@ fn seg_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    #[test]
-    fn backoff_doubles_and_stops_at_ten_seconds() {
-        let waits: Vec<_> = super::backoff().collect();
-        let ms: Vec<_> = waits.iter().map(Duration::as_millis).collect();
-        assert_eq!(ms, [250, 500, 1000, 2000, 4000, 2250]);
-        assert_eq!(waits.iter().sum::<Duration>(), super::RETRY_FOR);
-    }
-
     #[test]
     #[ignore]
     fn dump_icons() {
